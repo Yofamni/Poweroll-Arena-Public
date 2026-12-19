@@ -1911,7 +1911,7 @@ function footStyle(a,side,foot,knee){
  else if(side==='near'&&raised&&k==='descending')ang=lerp(ang,Math.PI*.47,power);
  return {tx:raised?Math.cos(ang):1,ty:raised?Math.sin(ang):0,pivot:0};
 }
-function makeRenderer(canvas,makeCanvas){const ctx=canvas.getContext('2d');let staticBG=null,quality='standard',lastArena=null,visual=[null,null],footAnchors=[null,null],lastActions=[null,null],entryPoses=[null,null],lastT=0,armGuard=[0,0];const PAL=[['#111111','#111111','#5fd3f5'],['#111111','#111111','#ff8a4c']];const LIMB_STYLE='rim';let stainCanvas=null,stainCtx=null,drops=[],seenHits=new WeakSet();
+function makeRenderer(canvas,makeCanvas){const ctx=canvas.getContext('2d');let staticBG=null,quality='standard',lastArena=null,visual=[null,null],footAnchors=[null,null],lastActions=[null,null],entryPoses=[null,null],lastT=0,armGuard=[0,0];const PAL=[['#111111','#111111','#5fd3f5'],['#111111','#111111','#ff8a4c']];const LIMB_STYLE='rim';let stainCanvas=null,stainCtx=null,stainUsed=false,bgScaled=null,liteGlow=false,drops=[],seenHits=new WeakSet();
  function line(p,c,w){ctx.strokeStyle=c;ctx.lineCap='round';ctx.lineJoin='round';ctx.lineWidth=w;ctx.beginPath();ctx.moveTo(...p[0]);for(let i=1;i<p.length;i++)ctx.lineTo(...p[i]);ctx.stroke()}
  function ellipse(x,y,rx,ry,color){ctx.fillStyle=color;ctx.beginPath();ctx.ellipse(x,y,rx,ry,0,0,Math.PI*2);ctx.fill()}
  function poly(p,c){ctx.fillStyle=c;ctx.beginPath();ctx.moveTo(...p[0]);for(let i=1;i<p.length;i++)ctx.lineTo(...p[i]);ctx.closePath();ctx.fill()}
@@ -1942,7 +1942,15 @@ function makeRenderer(canvas,makeCanvas){const ctx=canvas.getContext('2d');let s
    const mist=b.createLinearGradient(0,G,0,G+40);mist.addColorStop(0,'#fff3f455');mist.addColorStop(1,'#fff3f400');rect(0,G+2,W,40,mist);
    b.fillStyle='#b98a9a66';b.font='700 16px system-ui';b.textAlign='center';b.fillText('P O W E R O L L     /     A R E N A',W/2,G+92)
   }
-  ctx.drawImage(staticBG,0,0,W,H)
+  // Perf: resizing the background every frame cost about a third of all drawing work. Keep one copy already
+  // resized to the canvas (made by the same drawImage, so the pixels are identical) and paste it 1:1
+  // whenever the camera is not zoomed or shaking; otherwise draw it the original way.
+  const m=ctx.getTransform(),sx=canvas.width/W,sy=canvas.height/H;
+  if(Math.abs(m.a-sx)<1e-6&&Math.abs(m.d-sy)<1e-6&&!m.b&&!m.c&&!m.e&&!m.f){ // the canvas keeps its transform in lower precision, so compare loosely
+   if(!bgScaled||bgScaled.width!==canvas.width||bgScaled.height!==canvas.height){bgScaled=makeCanvas(canvas.width,canvas.height);const k=bgScaled.getContext('2d');k.setTransform(sx,0,0,sy,0,0);k.drawImage(staticBG,0,0,W,H)}
+   ctx.save();ctx.setTransform(1,0,0,1,0,0);ctx.drawImage(bgScaled,0,0);ctx.restore()
+  }else if(quality==='low'){ctx.imageSmoothingEnabled=false;ctx.drawImage(staticBG,0,0,W,H);ctx.imageSmoothingEnabled=true} // Battery 30: no smoothing when the zoom camera enlarges the background (much cheaper, slightly sharper)
+  else ctx.drawImage(staticBG,0,0,W,H)
  }
  // Splatter: droplets fly, land and stay on the floor for the rest of the fight.
  const SPLATTER=false; // Floor splatter is off for now; set true to bring it back.
@@ -1954,7 +1962,7 @@ function makeRenderer(canvas,makeCanvas){const ctx=canvas.getContext('2d');let s
  }
  function stain(d){
   const k=stainCtx,stretch=clamp(Math.abs(d.vx)/80,1,5.5),rx=d.r*1.4*stretch,ry=d.r*.5,sx=Math.sign(d.vx)||1;
-  k.save();k.globalAlpha=.55+Math.random()*.4;k.fillStyle=d.c;
+  stainUsed=true;k.save();k.globalAlpha=.55+Math.random()*.4;k.fillStyle=d.c;
   k.beginPath();k.ellipse(d.x,d.floor,rx,ry,0,0,Math.PI*2);k.fill();
   if(d.r>1.5)for(let j=0;j<3;j++){k.beginPath();k.ellipse(d.x+sx*(rx+2+Math.random()*10),d.floor+(Math.random()-.5)*2.5,d.r*.5,d.r*.22,0,0,Math.PI*2);k.fill()}
   k.restore()
@@ -1964,7 +1972,8 @@ function makeRenderer(canvas,makeCanvas){const ctx=canvas.getContext('2d');let s
   for(const e of arena.events){if(seenHits.has(e))continue;seenHits.add(e);if(SPLATTER&&(e.k==='hit'||e.k==='critical')&&e.n>0)spawnSplatter(e)}
   for(const d of drops){d.vy+=900*dt;d.x=clamp(d.x+d.vx*dt,2,W-2);d.y+=d.vy*dt;d.vx*=Math.exp(-dt*1.4);if(d.y>=d.floor){stain(d);d.dead=true}}
   drops=drops.filter(d=>!d.dead);
-  ctx.drawImage(stainCanvas,0,0,W,H)
+  // Perf: the layer stays empty while splatter is off; copying an empty full-screen layer cost about a third of all drawing work.
+  if(stainUsed)ctx.drawImage(stainCanvas,0,0,W,H)
  }
  function drawDrops(){for(const d of drops)ellipse(d.x,d.y,d.r,d.r*1.15,d.c)}
  // Orthographic projection around the supporting leg. The torso follows the hips.
@@ -2513,7 +2522,7 @@ function makeRenderer(canvas,makeCanvas){const ctx=canvas.getContext('2d');let s
    const g=ctx.createRadialGradient(hx,hy,0,hx,hy,r*1.2);g.addColorStop(0,P[3]);g.addColorStop(.45,P[2]);g.addColorStop(.8,P[1]);g.addColorStop(1,P[1]+'00');
    ribbon(pts,u=>r*Math.pow(1-u,.9)*(u<.08?.75+3*u:1),seed);ctx.globalAlpha=GA;ctx.fillStyle=g;ctx.beginPath();ctx.arc(hx,hy,r*1.15,0,Math.PI*2);ctx.fill()};
   const ring=(x,y,rx,ry,al)=>{ctx.globalAlpha=GA*al;for(const [lw,col] of [[6,P[1]],[2.6,P[2]]]){ctx.strokeStyle=col;ctx.lineWidth=lw;ctx.beginPath();ctx.ellipse(x,y,rx*SC,ry*SC,0,0,Math.PI*2);ctx.stroke()}};
-  const embers=(n,x0,y0,spread,len,dirx=-1,diry=0)=>{if(!(B||C))return;ctx.shadowBlur=4;for(let k=0;k<n;k++){const life=(t*2.5+hs(k))%1,x=x0+dirx*life*len*SC+(hs(k+3)-.5)*10,y=y0+diry*life*len*SC+(hs(k+5)-.5)*spread*SC-life*8;ctx.globalAlpha=GA*(1-life);ellipse(x,y,1.9*(1-life)+.5,1.9*(1-life)+.5,life<.5?P[3]:P[2])}ctx.shadowBlur=10};
+  const embers=(n,x0,y0,spread,len,dirx=-1,diry=0)=>{if(!(B||C))return;ctx.shadowBlur=4;for(let k=0,nn=quality==='low'?n+1>>1:n;k<nn;k++){const life=(t*2.5+hs(k))%1,x=x0+dirx*life*len*SC+(hs(k+3)-.5)*10,y=y0+diry*life*len*SC+(hs(k+5)-.5)*spread*SC-life*8;ctx.globalAlpha=GA*(1-life);ellipse(x,y,1.9*(1-life)+.5,1.9*(1-life)+.5,life<.5?P[3]:P[2])}ctx.shadowBlur=10};
   const burst=(x,y,h)=>{for(let k=0;k<7;k++){const xx=x+(k-3)*6*SC,hh=h*SC*(1-Math.abs(k-3)*.18)*(1+.25*Math.sin(t*22+k*1.9)),lean=(k-3)*4;for(const [kk,col] of [[1,P[0]],[.75,P[1]],[.45,P[2]],[.2,P[3]]]){const w=7*kk*SC;ctx.globalAlpha=GA;ctx.fillStyle=col;ctx.beginPath();ctx.moveTo(xx-w,y);ctx.bezierCurveTo(xx-w,y-hh*.5,xx+lean*.5,y-hh*kk*.7,xx+lean+Math.sin(t*14+k)*3,y-hh*kk);ctx.bezierCurveTo(xx+lean*.5+w*.5,y-hh*.55,xx+w,y-hh*.3,xx+w,y);ctx.fill()}}};
   return {P,C,B,ribbon,arc,arcPts,comet,ring,embers,burst,hs}}
  function drawProj2(s){const T=window.FX_PROJ,m=MOVES[s.kind],f=s.form,t=s.age,d=Math.sign(s.vx),dist=Math.abs(s.x-s.start),amp=.55+.45*ease(t/.1),fade=clamp((m.reach-Math.abs(s.x-s.origin))/26,0,1),SC=(T==='C'?1.95:T==='B'?1.75:1.5)*amp;
@@ -3034,7 +3043,10 @@ function impactFlash(e,age){
   });
   return Object.assign(Object.create(ar),{a,shots,t:blend(older.t,ar.t)})
  }
- function draw(arena,q='standard',fraction=1){quality=q;curArena=arena;if(lastArena!==arena){lastArena=arena;trails=[[],[]];mtrails=[[],[]];ghosts=[[],[]];lastFx=[null,null];lastDrawn=[null,null];visual=[null,null];footAnchors=[null,null];lastActions=[null,null];entryPoses=[null,null];lastT=arena.t;drops=[];seenHits=new WeakSet();if(stainCtx)stainCtx.clearRect(0,0,W,H)}arena=display(arena,fraction);let dt=clamp(arena.t-lastT,0,.1);lastT=arena.t;ctx.setTransform(canvas.width/W,0,0,canvas.height/H,0,0);if(arena.detailView){
+ function draw(arena,q='standard',fraction=1){quality=q;curArena=arena;
+ // Battery 30: glows (shadowBlur) are switched off for the whole frame.
+ if((q==='low')!==liteGlow){liteGlow=q==='low';if(liteGlow){ctx.shadowBlur=0;Object.defineProperty(ctx,'shadowBlur',{configurable:true,get:()=>0,set(){}})}else delete ctx.shadowBlur}
+if(lastArena!==arena){lastArena=arena;trails=[[],[]];mtrails=[[],[]];ghosts=[[],[]];lastFx=[null,null];lastDrawn=[null,null];visual=[null,null];footAnchors=[null,null];lastActions=[null,null];entryPoses=[null,null];armGuard=[0,0];lastT=arena.t;drops=[];seenHits=new WeakSet();if(stainCtx)stainCtx.clearRect(0,0,W,H);stainUsed=false}arena=display(arena,fraction);let dt=clamp(arena.t-lastT,0,.1);lastT=arena.t;ctx.setTransform(canvas.width/W,0,0,canvas.height/H,0,0);if(arena.detailView){
   const [left,right]=arena.a;
   const span=arena.viewSpan||Math.max(565,Math.abs(left.x-right.x)+245,2.82*(Math.max(left.y,right.y)+121));
   const z=Math.max(1,Math.min(2.12,W/span));
